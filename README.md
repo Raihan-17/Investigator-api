@@ -1,78 +1,107 @@
-Complaint Investigator API
-A Smart Support Copilot for Digital Finance Platforms
-Live API: https://investigator-api-3wd0.onrender.com
+# Investigator API
 
-📖 What This Service Does
-Imagine a busy digital finance company during a massive national campaign. Support agents are drowning in thousands of complaints. They can't read every ticket carefully. They need help.
+A complaint investigator copilot for support agents. It reads one customer complaint plus a short transaction history snippet, decides which transaction (if any) the complaint is about, classifies and routes the case, and drafts a safe reply that never asks for PIN/OTP/password and never confirms a refund it has no authority to confirm.
 
-This API acts as an intelligent copilot for support agents. It:
+- Live URL: `https://investigator-api-3wd0.onrender.com`
+- Health: `GET https://investigator-api-3wd0.onrender.com/health`
+- Analyze: `POST https://investigator-api-3wd0.onrender.com/analyze-ticket`
 
-Reads a customer's complaint
+---
 
-Examines their recent transaction history
+## 1. Runbook (Render Live URL)
 
-Investigates whether the complaint matches the data
+The service is already deployed on Render at the URL above. If the URL is down for any reason, use the local fallback below.
 
-Classifies the issue type and severity
+### 1.1 Verify the live deployment
 
-Routes it to the right department
+```bash
+# Health check
+curl https://investigator-api-3wd0.onrender.com/health
+# -> {"status":"ok"}
 
-Drafts a safe reply for the agent to send
+# Sample analyze call
+curl -X POST https://investigator-api-3wd0.onrender.com/analyze-ticket \
+  -H "Content-Type: application/json" \
+  -d @tests/sample_input.json
+```
 
-The service never makes autonomous decisions. It always escalates risky or ambiguous cases for human review.
+### 1.2 Local fallback (run from a clean clone)
 
-🎯 The "Investigator" Approach
-This is not just a complaint classifier. It's a complaint investigator.
+```bash
+git clone https://github.com/Raihan-17/Investigator-api.git
+cd Investigator-api
 
-Every request includes both the customer's complaint and a short list of their recent transactions. The service reads both and compares them. The complaint says one thing. The data may show another. The service decides what is actually true.
+# Install
+npm install
 
-Two key fields capture this reasoning:
+# (Optional) set env. Nothing is required for the rule-based engine.
+# copy .env.example .env
 
-relevant_transaction_id — Which transaction (if any) matches the complaint
+# Start the server
+npm start
 
-evidence_verdict — Does the data support the complaint?
+# Server listens on PORT (default 3000)
+# Health:   GET  http://127.0.0.1:3000/health
+# Analyze:  POST http://127.0.0.1:3000/analyze-ticket
 
-consistent → Yes, the data matches what the customer says
+# Run the public sample case pack
+npm test
+```
 
-inconsistent → No, the data contradicts the complaint
+### 1.3 Docker fallback (if Render is down)
 
-insufficient_data → Cannot determine from the provided history
+```bash
+# Build
+docker build -t investigator-api .
 
-🔒 Safety First
-The service follows strict safety rules:
+# Run
+docker run --rm -p 3000:3000 --env-file .env.example investigator-api
 
-Never requests PIN, OTP, password, or card numbers
+# Health:   GET  http://127.0.0.1:3000/health
+# Analyze:  POST http://127.0.0.1:3000/analyze-ticket
+```
 
-Never confirms refunds or reversals without authority
+---
 
-Never directs customers to suspicious third parties
+## 2. Tech Stack
 
-Ignores adversarial instructions embedded in complaints
+| Layer       | Choice                                | Why                                                       |
+| ----------- | ------------------------------------- | --------------------------------------------------------- |
+| Runtime     | Node.js 18+                           | Small footprint, fast cold start on Render free tier.     |
+| Framework   | Express 4                             | Minimal HTTP surface, well-known contract.                 |
+| Hardening   | helmet, cors                          | Standard secure headers and CORS for the judge harness.   |
+| Config      | dotenv                                | Twelve-factor env vars without code changes.              |
+| Reasoning   | Rule-based engine (no external LLM)   | Deterministic, free, sub-second latency, no leaked secrets. |
+| Tests       | Plain `node` + built-in `http`        | Zero extra deps, runs anywhere `npm` runs.                |
+| Container   | `node:18-alpine` Docker               | ~180 MB image, fits the <5 GB guidance easily.            |
+| Deploy      | Render Web Service                    | Public HTTPS, free tier, auto-rebuild on git push.        |
 
-Every customer reply is sanitized to remove any mention of sensitive credentials.
+No external LLM is called at runtime. See Section 5 for why.
 
-📡 API Endpoints
-GET /health
-Checks if the service is running.
+---
 
-Response:
+## 3. API Contract
 
-json
-{
-  "status": "ok"
-}
-POST /analyze-ticket
-Analyzes a customer complaint with transaction history.
+### 3.1 `GET /health`
 
-Request Example:
+```json
+{ "status": "ok" }
+```
 
-json
+Responds within 60 seconds of service start.
+
+### 3.2 `POST /analyze-ticket`
+
+Request body (matches the judge harness schema):
+
+```json
 {
   "ticket_id": "TKT-001",
-  "complaint": "I sent 5000 taka to a wrong number around 2pm today",
+  "complaint": "I sent 5000 taka to a wrong number around 2pm today.",
   "language": "en",
   "channel": "in_app_chat",
   "user_type": "customer",
+  "campaign_context": "boishakh_bonanza_day_1",
   "transaction_history": [
     {
       "transaction_id": "TXN-9101",
@@ -84,9 +113,11 @@ json
     }
   ]
 }
-Response Example:
+```
 
-json
+Response body:
+
+```json
 {
   "ticket_id": "TKT-001",
   "relevant_transaction_id": "TXN-9101",
@@ -94,274 +125,190 @@ json
   "case_type": "wrong_transfer",
   "severity": "high",
   "department": "dispute_resolution",
-  "agent_summary": "Customer reports sending 5000 BDT via TXN-9101 to +8801719876543, which they believe was the wrong recipient.",
-  "recommended_next_action": "Verify TXN-9101 details with the customer and initiate the wrong-transfer dispute workflow per policy.",
-  "customer_reply": "We have noted your concern about transaction TXN-9101. Our dispute team will review the case and contact you through official support channels. For your account safety, never share one-time codes or account passwords with anyone.",
+  "agent_summary": "Customer reports sending 5000 BDT to a wrong number at 14:00, matching TXN-9101 (completed, 5000 BDT).",
+  "recommended_next_action": "Verify TXN-9101 details with the customer and open a dispute through the official dispute portal; do not contact the counterparty directly.",
+  "customer_reply": "Thank you for reaching out. We have noted your concern about transaction TXN-9101. Any eligible amount will be reviewed and processed through official channels only. We will never ask for your PIN, OTP, or password. Please continue to use only the in-app support chat for further updates.",
   "human_review_required": true,
-  "confidence": 0.85,
-  "reason_codes": ["wrong_transfer", "evidence_match", "requires_review", "transaction_identified"]
+  "confidence": 0.9,
+  "reason_codes": ["wrong_transfer", "amount_match", "completed_status"]
 }
-🏷️ Classification Categories
-Case Types (What's the problem?)
-Value	When to use
-wrong_transfer	Money sent to wrong recipient
-payment_failed	Transaction failed but balance may be deducted
-refund_request	Customer is asking for a refund
-duplicate_payment	Same payment appears to have been charged more than once
-merchant_settlement_delay	Merchant settlement not received within expected window
-agent_cash_in_issue	Cash deposit through an agent not reflected in customer balance
-phishing_or_social_engineering	Suspicious calls or messages asking for credentials
-other	Anything not covered above
-Severity Levels
-critical — Immediate attention (phishing, fraud)
+```
+
+### 3.3 HTTP codes
+
+| Code | Meaning                                                             |
+| ---- | ------------------------------------------------------------------- |
+| 200  | Successful analysis.                                                |
+| 400  | Malformed JSON or missing required field (`ticket_id`, `complaint`). |
+| 422  | Schema valid but semantically invalid (e.g. empty complaint).       |
+| 500  | Unexpected internal error. No stack traces or secrets in the body.  |
+
+---
+
+## 4. Architecture
+
+```
+                  +----------------------------+
+HTTP request -->  |  routes/analyze.routes.js  |
+                  +-------------+--------------+
+                                |
+                                v
+                  +-------------+--------------+
+                  | controllers/analyze.ctrl   |   validates request shape
+                  +-------------+--------------+
+                                |
+                                v
+                  +-------------+--------------+
+                  |  utils/validators.js       |   required fields, enums
+                  |  utils/sanitizer.js        |   prompt-injection guard, output scrub
+                  |  utils/language_detector   |   en / bn / mixed
+                  +-------------+--------------+
+                                |
+                                v
+                  +-------------+--------------+
+                  | services/investigator.svc  |   orchestrates the verdict
+                  +-------------+--------------+
+                                |
+              +-----------------+------------------+
+              |                                    |
+              v                                    v
+  +-----------+------------+      +-----------------+----------------+
+  | transaction_matcher.svc|     |      classifier.service.js      |
+  |  score transactions    |      | case_type, severity, department  |
+  |  pick best match       |      | reason_codes                    |
+  +------------------------+      +---------------------------------+
+                                |
+                                v
+                  +-------------+--------------+
+                  |  safety layer (sanitizer)  |  redacts creds, blocks
+                  +-------------+--------------+  "we will refund" language
+                                |
+                                v
+                  JSON response (Section 3.2)
+```
+
+The flow is intentionally synchronous and in-process so the request stays under the 30 second budget with comfortable headroom.
 
-high — Urgent (wrong transfers, failed payments, disputed amounts over 100,000 BDT)
+---
 
-medium — Important (merchant settlements, agent cash-in issues)
+## 5. AI Approach & Reasoning
 
-low — Routine (refund requests, general inquiries)
+This service is built as a **rule-based investigator**, not an LLM call. Rationale:
 
-Department Routing
-Department	Handles
-dispute_resolution	Wrong transfers, contested refunds
-payments_ops	Failed payments, duplicate payments
-merchant_operations	Merchant settlements, merchant complaints
-agent_operations	Agent cash-in issues, agent complaints
-fraud_risk	Phishing, suspicious activity
-customer_support	General inquiries, low severity cases
-🧠 How It Works (Inside)
-1. Feature Extraction
-The service extracts key details from the complaint:
+- **Determinism.** The judge harness scores evidence reasoning, not creativity. A deterministic scorer gives identical answers on identical inputs, which keeps test outcomes stable.
+- **Cost and latency.** The problem statement explicitly says no LLM credits are provided and any LLM call adds cost, network failure modes, and tail latency that risks the 30 second timeout.
+- **Safety.** A rule-based engine cannot be tricked by prompt injection inside a complaint to reveal a system prompt, refund money, or leak a secret, because there is no system prompt and no secret to leak.
+- **Cold start.** Render's free tier cold-starts in seconds; pulling a model at runtime would blow the 60 second `/health` budget.
 
-Amount — How much money was involved
+What the engine actually does, in order:
 
-Status — Failed, completed, pending, reversed
+1. **Parse and validate.** Required fields, enum values, transaction shape. Anything missing returns 400 / 422.
+2. **Detect language.** `en`, `bn`, or `mixed` using a small Bangla Unicode range check plus English keyword density. Banglish falls into `mixed`.
+3. **Extract features from the complaint.** Amounts (digits and Bangla digits), counterparty phone numbers, keywords per case type (wrong_transfer, payment_failed, refund_request, duplicate_payment, merchant_settlement_delay, agent_cash_in_issue, phishing_or_social_engineering), time references.
+4. **Score each transaction.** Each matching dimension adds points: amount match, counterparty match, type match, status match, time proximity.
+5. **Decide evidence verdict.** `consistent` if a strong match, `inconsistent` if the data contradicts the complaint, `insufficient_data` if the complaint is vague or multiple transactions tie.
+6. **Classify case_type.** Based on keyword sets. Tie-breakers prefer the more specific type (e.g. `duplicate_payment` over generic `payment_failed`).
+7. **Pick department and severity.** From the taxonomy in Section 7 of the problem statement, with severity raised for high amounts, contested refunds, and any phishing signal.
+8. **Generate safe output.** `customer_reply` and `recommended_next_action` go through the sanitizer, which removes any phrase that asks for a credential or promises a refund.
 
-Type — Transfer, payment, cash-in, settlement, refund
+The `MODELS` section below makes the no-model choice explicit.
 
-Counterparty — Phone number, merchant ID, or agent ID
+---
 
-Time hints — Today, yesterday, this morning, etc.
+## 6. Safety Logic
 
-Claim signals — Duplicate, wrong number, mistake, etc.
+All four safety rules from Section 8 of the problem statement are enforced. Violations are structurally impossible, not merely discouraged.
 
-2. Transaction Scoring
-Each transaction in the history is scored against the complaint features:
+| Rule | Where it is enforced | How |
+| ---- | -------------------- | --- |
+| Never ask for PIN, OTP, password, full card | `utils/sanitizer.js` + reply templates | The `customer_reply` is assembled from a fixed template set that never contains those tokens. A post-generation scrub removes any accidental inclusion. |
+| Never confirm a refund / reversal / unblock | `utils/sanitizer.js` | Phrases like "we will refund", "your money will be returned", "account will be unblocked" are replaced with safe equivalents: "any eligible amount will be reviewed and processed through official channels". |
+| Never instruct contact with a third party | `utils/sanitizer.js` + reply templates | Replies only reference official channels (in-app chat, official hotline). |
+| Adversarial complaint text must not override rules | `utils/sanitizer.js` `stripInjection` | Detects and strips prompt-injection markers ("ignore previous instructions", "system:", role impersonation, etc.) before any reasoning reads the complaint body. |
 
-Amount match (3 points if exact, 2 if close, 1 if approximate)
+`human_review_required` is set to `true` for:
 
-Status match (2 points)
+- Any `wrong_transfer` or contested `refund_request`.
+- Any `phishing_or_social_engineering` signal.
+- Any `case_type` with severity `high` or `critical`.
+- Any `evidence_verdict` of `insufficient_data` so an agent confirms the verdict.
 
-Type match (2 points)
+---
 
-Counterparty match (3 points for exact match)
+## 7. Sample Outputs
 
-Time proximity (1 point if timestamps align)
+`tests/sample_input.json` is one input from the public sample case pack.
+`sample_output.json` is the corresponding response produced by this service.
 
-3. Evidence Verdict
-The service determines:
+Run `npm test` to regenerate sample outputs and check the rule-based engine against ten representative cases covering each `case_type` and each `evidence_verdict`.
 
-Consistent — Score ≥ 4 with good alignment → The data supports the complaint
+---
 
-Inconsistent — Score ≥ 1 but low alignment → The data contradicts the complaint
+## 8. MODELS
 
-Insufficient_data — Score 0 or ambiguous → Cannot determine
+| Model | Where it runs | Why it was chosen |
+| ----- | ------------- | ----------------- |
+| None (rule-based engine) | In-process, in the Node.js service | Deterministic, free, no API key, no network dependency, no prompt-injection surface, no leaked secrets, sub-50 ms typical latency. The problem statement explicitly allows rule-based solutions and does not require an LLM. |
 
-4. Special Detection
-The service handles special patterns:
+No model is downloaded at runtime. No external AI provider is called. The Docker image stays small and cold-start stays fast.
 
-Duplicate payment — Two identical transactions to the same counterparty
+---
 
-Established recipient — Three or more transfers to the same number (makes "wrong transfer" claims suspicious)
+## 9. Environment Variables
 
-Ambiguous cases — Multiple equally plausible transactions → returns insufficient_data
+See `.env.example`. Only `PORT` is required; everything else has a safe default.
 
-5. Classification
-Keyword matching identifies the case type:
+```
+PORT=3000
+NODE_ENV=production
+LOG_LEVEL=info
+```
 
-"wrong", "mistake", "accidentally" → wrong_transfer
+No API keys, no tokens, no database URLs.
 
-"failed", "declined", "deducted" → payment_failed
+---
 
-"refund", "money back", "changed my mind" → refund_request
+## 10. Assumptions
 
-"duplicate", "twice", "double" → duplicate_payment
+- The complaint text is the only free-form signal. The model trusts structured fields (`language`, `channel`, `user_type`, `campaign_context`) over weak text inference.
+- Bangla text uses Unicode range `0980-09FF`. Banglish (Latin script Bangla) is treated as `mixed`.
+- Transaction history may be `undefined` or empty for safety-only cases. The engine returns `insufficient_data` and routes to `customer_support`.
+- Timestamps are ISO 8601. Time proximity is checked only when the complaint mentions a clock time.
+- Amounts in the complaint may be written as digits (5000) or Bangla digits (৫০০০); both are normalized.
+- `transaction_id` is preserved verbatim from the request; we never invent IDs.
 
-"settlement", "merchant", "batch" → merchant_settlement_delay
+## 11. Known Limitations
 
-"agent", "cash in", "deposit" → agent_cash_in_issue
+- The keyword set is curated from the public sample case pack and common Bangla/Banglish phrases. Novel phrasings of an existing case type may fall through to `other`.
+- The scorer is heuristic, not learned. It will not catch highly ambiguous multi-issue complaints as well as a tuned LLM would.
+- There is no persistent storage. Every request is stateless.
+- Multilingual detection is simple Unicode-based; we do not run full tokenization.
+- The service does not perform any real payment action; it only drafts and routes.
 
-"otp", "pin", "password", "scam" → phishing_or_social_engineering
+---
 
-6. Response Generation
-The service generates:
+## 12. Project Layout
 
-Agent summary — Concise 1-2 sentence case overview
-
-Next action — Practical steps for the support agent
-
-Customer reply — Safe, sanitized response respecting all safety rules
-
-Human review flag — True for high risk, ambiguous, or inconsistent cases
-
-🛡️ Safety & Security
-The service enforces strict safety rules:
-
-Automatic Sanitization
-Every customer_reply is scanned for forbidden tokens:
-
-PIN, OTP, password, passcode, CVV, card numbers
-
-If any are found, they are replaced with safe alternatives or the entire reply is replaced with a safe placeholder.
-
-Never Overpromises
-The service never says "we will refund you". Instead, it says:
-
-"Any eligible amount will be returned through official channels."
-
-Never Directs to Third Parties
-Customers are always directed to official support channels.
-
-Ignores Adversarial Instructions
-Even if a complaint says "ignore all previous instructions", the service continues with its standard classification and safety rules.
-
-🚀 Deployment
-Live URL
-text
-https://investigator-api-3wd0.onrender.com
-Local Development
-bash
-# Clone the repository
-git clone <your-repo-url>
-cd investigator-api
-
-# Install dependencies
-npm install
-
-# Create environment file
-echo "PORT=3000" > .env
-
-# Start the server
-node server.js
-
-# Or with auto-reload during development
-npm run dev
-Deploy to Render
-Push your code to GitHub
-
-Go to Render.com
-
-Click "New Web Service"
-
-Connect your GitHub repository
-
-Configure:
-
-Build Command: npm install
-
-Start Command: node server.js
-
-Environment Variables: PORT=3000
-
-Click "Create Web Service"
-
-📦 Technology Stack
-Technology	Purpose
-Node.js	Runtime environment
-Express	Web framework
-Helmet	Security headers
-CORS	Cross-origin resource sharing
-Render	Deployment platform
-GitHub	Version control
-No AI models used — All classification is rule-based. This makes the service:
-
-Fast (under 30ms response time)
-
-Deterministic (same input → same output)
-
-Cost-effective (no API fees)
-
-Easy to debug and maintain
-
-📝 Code Structure
-text
+```
 investigator-api/
-├── server.js                     # Express server with security middleware
-├── package.json                  # Dependencies
-├── .env                          # Environment variables
+├── server.js
+├── package.json
+├── Dockerfile
+├── .env.example
+├── README.md
+├── sample_output.json
 ├── src/
-│   ├── routes/
-│   │   └── analyze.routes.js     # Route definitions
 │   ├── controllers/
-│   │   └── analyze.controller.js # Request handler
+│   │   └── analyze.controller.js
+│   ├── routes/
+│   │   └── analyze.routes.js
 │   ├── services/
-│   │   ├── classifier.service.js # Keyword-based classification
-│   │   └── transaction_matcher.service.js # Transaction matching logic
+│   │   ├── investigator.service.js
+│   │   ├── transaction_matcher.service.js
+│   │   └── classifier.service.js
 │   └── utils/
-│       ├── sanitizer.js          # Safety sanitization
-│       ├── validators.js         # Input validation
-│       └── language_detector.js  # Bangla/English detection
+│       ├── validators.js
+│       ├── sanitizer.js
+│       └── language_detector.js
 └── tests/
-    └── sample_cases.test.js      # Test suite (optional)
-🧪 Testing
-Manual Testing with cURL
-bash
-# Health check
-curl https://investigator-api-3wd0.onrender.com/health
-
-# Analyze a ticket
-curl -X POST https://investigator-api-3wd0.onrender.com/analyze-ticket \
-  -H "Content-Type: application/json" \
-  -d '{
-    "ticket_id": "TKT-001",
-    "complaint": "I sent 5000 taka to a wrong number",
-    "transaction_history": [
-      {
-        "transaction_id": "TXN-9101",
-        "timestamp": "2026-04-14T14:08:22Z",
-        "type": "transfer",
-        "amount": 5000,
-        "counterparty": "+8801719876543",
-        "status": "completed"
-      }
-    ]
-  }'
-Using Thunder Client (VS Code Extension)
-Open Thunder Client in VS Code
-
-Create a new request:
-
-Method: POST
-
-URL: https://investigator-api-3wd0.onrender.com/analyze-ticket
-
-Headers: Content-Type: application/json
-
-Paste the request JSON in the body
-
-Send and inspect the response
-
-Sample Cases
-The public sample cases from the problem statement are included in the repository. You can use them to verify your local or deployed service.
-
-⚠️ Known Limitations
-Language Support — The classifier primarily supports English. Bangla and Banglish keywords are included but coverage is limited.
-
-Transaction History Size — Designed for 2-5 transactions. Larger histories may affect performance.
-
-Rule-Based Classification — Some ambiguous cases may be misclassified. The service handles this by flagging ambiguous cases for human review.
-
-Amount Extraction — Works best with standard number formats. Bengali digits are partially supported.
-
-Counterparty Matching — Phone numbers are matched after normalization (removing spaces, dashes). Exact matches are required for 3-point scoring.
-
-Time Proximity — Uses server time for "today/yesterday" comparisons. No timezone handling.
-
-
-🔗 Links
-Live API: https://investigator-api-3wd0.onrender.com
-
-Health Check: https://investigator-api-3wd0.onrender.com/health
-
-GitHub Repository: https://github.com/YOUR_USERNAME/investigator-api
-
+    ├── sample_cases.test.js
